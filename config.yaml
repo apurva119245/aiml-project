@@ -71,6 +71,8 @@ models:
 evaluation:
   bootstrap_resamples: 1000
   fpr_targets: [0.01, 0.05]
+  # FPR the operating threshold is chosen for on validation (applied to test, saved for the app)
+  val_threshold_fpr: 0.01
   # Run the random-split comparison protocol on the primary seed.
   run_random_protocol: true
   # Per-k curves (test macro-F1 for every subset size) on the primary seed only.

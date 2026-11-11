@@ -142,6 +142,8 @@ def main() -> None:
     use_project_temp()
     setup_logging()
     cfg = load_config()["benchmark"]
+    from .run_all import ensure_random_models
+    ensure_random_models()
     md = models_dir()
     man = json.loads((md / "manifest.json").read_text())
     urls = json.loads((processed_dir() / "bench_urls.json").read_text())

@@ -171,7 +171,8 @@ def run_seed(df: pd.DataFrame, X: np.ndarray, costs: np.ndarray, seed: int, prot
                     "family": family, "method": m, "params": tm.params,
                     "train_medians": np.median(Xtr[:, cols], axis=0).tolist(),
                     "val_macro_f1": tm.val_macro_f1, "train_time_s": tm.train_time_s,
-                    "val_threshold_fpr1": threshold_for_fpr(yva, p_va, 0.01),
+                    "val_threshold_fpr1": threshold_for_fpr(
+                        yva, p_va, float(load_config()["evaluation"]["val_threshold_fpr"])),
                     "test_macro_f1": rows[-1]["macro_f1"], "n_features": len(cols),
                     "cost": rows[-1]["cost"], "seed": seed,
                 }
@@ -444,9 +445,10 @@ def thresholds(prim: dict) -> pd.DataFrame:
         row = {"model": f"{m}_{fam}", **ranking_scores(yte, p["test"])}
         for t in cfg["evaluation"]["fpr_targets"]:
             row[f"test_recall_at_fpr_{t:g}"] = recall_at_fpr(yte, p["test"], t)
-        thr = threshold_for_fpr(yva, p["val"], 0.01)
+        tf = float(cfg["evaluation"]["val_threshold_fpr"])
+        thr = threshold_for_fpr(yva, p["val"], tf)
         mt = metrics(yte, (p["test"] >= thr).astype(int))
-        row.update({"val_threshold_for_fpr_0.01": thr, "test_fpr_at_val_threshold": mt["fpr"],
+        row.update({f"val_threshold_for_fpr_{tf:g}": thr, "test_fpr_at_val_threshold": mt["fpr"],
                     "test_recall_at_val_threshold": mt["recall"],
                     "test_macro_f1_at_val_threshold": mt["macro_f1"]})
         rows.append(row)
@@ -506,6 +508,60 @@ def random_vs_grouped(grouped: dict, rnd: dict) -> pd.DataFrame:
 def stage_bench() -> None:
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
     subprocess.run([sys.executable, "-m", "src.benchmark"], cwd=ROOT, env=env, check=True)
+
+
+def ensure_random_models() -> None:
+    """Save one representative random-subset model per family for the benchmark.
+
+    The random baseline is a mean over 20 draws, so it has no single model.
+    This rebuilds the primary seed's draws exactly (same generator calls as
+    selection.run_selection), checks them against the recorded mean cost, and
+    saves draw 0 at the selected k, fit with the full model's tuned settings
+    (as in the evaluation).
+    """
+    md = models_dir()
+    man = json.loads((md / "manifest.json").read_text())
+    if all(f"random_{f}" in man["models"] for f in FAMILIES):
+        return
+    cfg = load_config()
+    seed = int(cfg["seeds"]["primary"])
+    res = joblib.load(processed_dir() / "runs" / f"grouped_{seed}.joblib")
+    rows = pd.DataFrame(res["rows"]).set_index(["method", "family"])
+    df, X = load_matrix()
+    costs, _ = load_costs()
+    split = D.grouped_split(df, seed)
+    y = df["label"].to_numpy()
+    kgrid = list(range(int(cfg["selection"]["k_min"]), P + 1))
+    rng = np.random.default_rng(seed)
+    n_draws = int(cfg["selection"]["random_draws"])
+    draws = {k: [tuple(sorted(rng.choice(P, size=k, replace=False).tolist()))
+                 for _ in range(n_draws)] for k in kgrid}
+    for fam in FAMILIES:
+        r = rows.loc[("random", fam)]
+        k = int(r["n_features"])
+        mean_cost = float(np.mean([costs[list(s)].sum() / costs.sum() for s in draws[k]]))
+        assert abs(mean_cost - float(r["cost"])) < 1e-9, "random draws do not reproduce the run"
+        cols = list(draws[k][0])
+        params = json.loads(r["params"])
+        model = build(fam, params, seed, y[split.train])
+        t0 = time.perf_counter()
+        model.fit(X[split.train][:, cols], y[split.train])
+        tt = time.perf_counter() - t0
+        f1 = metrics(y[split.test], model.predict(X[split.test][:, cols]))["macro_f1"]
+        art = {"model": model, "features": [FEATURE_NAMES[j] for j in cols], "family": fam,
+               "method": "random", "params": params,
+               "train_medians": np.median(X[split.train][:, cols], axis=0).tolist(),
+               "val_macro_f1": float(r["val_macro_f1"]), "train_time_s": tt,
+               "val_threshold_fpr1": float("nan"), "test_macro_f1": f1, "n_features": len(cols),
+               "cost": float(costs[cols].sum() / costs.sum()), "seed": seed,
+               "note": f"representative draw 1 of {n_draws} at k={k}"}
+        f = md / f"random_{fam}.joblib"
+        joblib.dump(art, f)
+        man["models"][f"random_{fam}"] = {"file": f.name, "method": "random", "family": fam,
+                                          "n_features": len(cols), "val_macro_f1": art["val_macro_f1"],
+                                          "train_time_s": tt}
+    (md / "manifest.json").write_text(json.dumps(man, indent=2))
+    log.info("Saved representative random-subset models for the benchmark")
 
 
 def shortcut_check(df: pd.DataFrame, X: np.ndarray, prim: dict) -> None:

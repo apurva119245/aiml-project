@@ -104,13 +104,13 @@ def plot_thresholds(prim: dict, out: Path) -> None:
         fp = [(p[y == 0] >= x).mean() for x in t]
         axes[2].plot(t, rec, color=col, linewidth=2, label=f"{lab} recall")
         axes[2].plot(t, fp, color=col, linewidth=2, linestyle="--", label=f"{lab} FPR")
-    for x in (0.01, 0.05):
+    for x in load_config()["evaluation"]["fpr_targets"]:
         axes[0].axvline(x, color=MUTED, linewidth=0.8, linestyle=":")
     axes[0].set_xscale("log")
     axes[0].set_xlim(1e-4, 1)
     axes[0].set_xlabel("False-positive rate (log scale, fraction of legitimate URLs)")
     axes[0].set_ylabel("Phishing recall (true-positive rate)")
-    axes[0].set_title("ROC (dotted: FPR 1% and 5%)", fontsize=10)
+    axes[0].set_title("ROC (dotted: target FPRs)", fontsize=10)
     axes[1].set_xlabel("Phishing recall")
     axes[1].set_ylabel("Phishing precision")
     axes[1].set_title("Precision-recall", fontsize=10)

@@ -9,3 +9,4 @@ models/smoke/
 results/smoke/
 models/*.joblib
 models/manifest.json
+*.log
