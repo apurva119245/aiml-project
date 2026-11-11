@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/raw/*.csv
+data/processed/
+data/tmp/
+models/smoke/
+results/smoke/
+models/*.joblib
+models/manifest.json
