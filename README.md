@@ -61,6 +61,11 @@ it stopped. Add `--force` (for example `python -m src.run_all evaluate --force`)
 A full run takes a few hours on a laptop CPU. Most of the time goes into the Random Forest CAFS
 search over 7 lambdas for each of 10 seeds.
 
+## Viva preparation
+
+One guide per team member, matched to the proposal's responsibilities, is in
+[`docs/viva/`](docs/viva/README.md).
+
 ## What is where
 
 ```
