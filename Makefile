@@ -12,7 +12,7 @@ venv:
 	python -m venv .venv
 	PIP_CACHE_DIR=data/tmp/pip $(PYTHON) -m pip install -r requirements.txt
 
-.PHONY: venv all data features cost baseline select evaluate bench report app test smoke
+.PHONY: venv all data features cost baseline select evaluate bench report app test smoke ablation
 
 all:
 	$(RUN) all
@@ -55,3 +55,8 @@ test:
 # 5,000-row sample, 2 seeds; outputs under results/smoke, models/smoke, data/processed/smoke
 smoke:
 	PHISH_SMOKE=1 $(RUN) all
+
+# Shortcut ablation (drops near-separating features by a fixed rule); outputs under */ablation.
+# Then `make report` adds section 13 to RESULTS.md.
+ablation:
+	PHISH_ABLATION=1 $(RUN) all

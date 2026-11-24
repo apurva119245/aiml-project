@@ -1,0 +1,17 @@
+our_feature,dataset_column,n,match_rate
+url_length,url_length,5000,1.0
+host_is_ip,has_ip_address,5000,1.0
+count_dots,dot_count,5000,1.0
+uses_https,https_flag,5000,1.0
+url_entropy,url_entropy,5000,1.0
+token_count,token_count,5000,0.5048
+subdomain_count,subdomain_count,5000,0.4452
+query_param_count,query_param_count,5000,0.0068
+tld_length,tld_length,5000,0.5044
+path_length,path_length,5000,0.9848
+has_hyphen_in_domain,has_hyphen_in_domain,5000,0.9982
+count_digits,number_of_digits,5000,1.0
+popular_tld,tld_popularity,5000,0.9904
+suspicious_file_extension,suspicious_file_extension,5000,0.8224
+domain_name_length,domain_name_length,5000,0.4492
+digit_ratio,percentage_numeric_chars,5000,1.0

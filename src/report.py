@@ -12,7 +12,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from sklearn.metrics import precision_recall_curve, roc_curve  # noqa: E402
 
-from .utils import ROOT, is_smoke, load_config, results_dir  # noqa: E402
+from .utils import ROOT, is_ablation, is_smoke, load_config, mode_subdir, results_dir  # noqa: E402
 
 log = logging.getLogger(__name__)
 DPI = 200
@@ -179,6 +179,86 @@ def _fmt_p(p: float) -> str:
     return "n/a" if pd.isna(p) else (f"{p:.2e}" if p < 1e-3 else f"{p:.3f}")
 
 
+def _reading(pt: pd.DataFrame) -> list[str]:
+    """Plain-language reading of the paired Wilcoxon tests (alpha = 0.05)."""
+    lines = []
+    for _, r in pt.iterrows():
+        what = "macro-F1" if r.metric == "macro_f1" else "extraction cost"
+        if r.p_value < 0.05:
+            d = "higher" if r.median_diff > 0 else "lower"
+            lines.append(f"- {FAMILY_NAME[r.family]}: CAFS {what} is {d} than {r.cafs_vs} "
+                         f"(median diff {r.median_diff:+.4f}, p = {_fmt_p(r.p_value)}).")
+        else:
+            lines.append(f"- {FAMILY_NAME[r.family]}: no significant {what} difference vs {r.cafs_vs} "
+                         f"(median diff {r.median_diff:+.4f}, p = {_fmt_p(r.p_value)}).")
+    return lines
+
+
+def _ablation_section(ab: Path) -> list[str]:
+    """Summary of the shortcut-ablation run (results/ablation/), if it has been run."""
+    need = ["ablation_rule.csv", "summary_stats.csv", "paired_tests.csv", "repeated_runs.csv"]
+    if not all((ab / n).exists() for n in need):
+        return []
+    rule = pd.read_csv(ab / "ablation_rule.csv")
+    drop = rule.loc[rule["dropped"].astype(bool)]
+    thr = float(load_config()["ablation"]["stump_train_macro_f1_threshold"])
+    ss = pd.read_csv(ab / "summary_stats.csv")
+    pt = pd.read_csv(ab / "paired_tests.csv")
+    rr = pd.read_csv(ab / "repeated_runs.csv")
+    rr = rr[rr.protocol == "grouped"]
+
+    def cell(m, f, metric, d=4):
+        r = ss[(ss.method == m) & (ss.family == f) & (ss.metric == metric)]
+        if r.empty:
+            return ""
+        r = r.iloc[0]
+        if metric == "macro_f1":
+            return f"{r['mean']:.{d}f} [{r.ci95_low:.{d}f}, {min(r.ci95_high, 1.0):.{d}f}]"
+        return f"{r['mean']:.{3 if metric == 'cost' else 1}f}"
+
+    rows = [{"method": m, "family": f, "macro_f1 [95% CI]": cell(m, f, "macro_f1"),
+             "n_features": cell(m, f, "n_features"), "cost": cell(m, f, "cost")}
+            for f in ("lr", "rf") for m in ss[ss.family == f].method.unique()]
+    n = int(rr.seed.nunique())
+    L = ["## 13. Shortcut ablation: the comparison without the near-separating features", "",
+         f"Section 5b shows that a few features nearly separate the classes on their own. To test "
+         f"whether the selector comparison holds without them, the whole pipeline was rerun ({n} seeds, "
+         f"same splits, same costs) after removing every feature whose one-split stump reaches train "
+         f"macro-F1 > {thr:.2f} on the primary seed's domain-grouped training split. The rule was fixed "
+         f"before the run and uses no validation or test data. Removed ({len(drop)}): "
+         + ", ".join(f"`{f}`" for f in drop.feature) + f". Kept: {len(rule) - len(drop)} features "
+         "('full' = all kept features). Full report: [ablation/RESULTS.md](ablation/RESULTS.md).", "",
+         md_table(pd.DataFrame(rows)), "", "Paired tests across seeds (alpha = 0.05):", ""]
+    L += _reading(pt) + [""]
+
+    for f in ("lr", "rf"):
+        p = rr[rr.family == f].pivot_table(index="seed", columns="method", values="macro_f1")
+        sel = [m for m in p.columns if m not in ("cafs", "full", "random")]
+        if "cafs" not in p.columns or not sel:
+            continue
+        wins = int((p["cafs"] >= p[sel].max(axis=1)).sum())
+        worst = p["cafs"].idxmin()
+        feats = rr[(rr.family == f) & (rr.method == "cafs") & (rr.seed == worst)].features.iloc[0]
+        L.append(f"- {FAMILY_NAME[f]}: CAFS had the highest test macro-F1 among the selectors on "
+                 f"{wins} of {len(p)} seeds. Its lowest seed was {worst} (macro-F1 "
+                 f"{p.loc[worst, 'cafs']:.4f}, features: {feats.replace(';', ', ')}).")
+    eff = ab / "efficiency.csv"
+    if eff.exists():
+        e = pd.read_csv(eff)
+        for f in ("lr", "rf"):
+            d = e[e.family == f].set_index("method")
+            if {"full", "cafs"} <= set(d.index):
+                a, c = d.loc["full"], d.loc["cafs"]
+                L.append(f"- {FAMILY_NAME[f]} end to end: full {a.total_median_us:,.1f} us vs CAFS "
+                         f"{c.total_median_us:,.1f} us per URL "
+                         f"({100 * (c.total_median_us / a.total_median_us - 1):+.1f}%); inference is "
+                         f"{a.infer_median_us / a.total_median_us:.0%} of the full model's time.")
+    L += ["", "Caveat: the remaining features still carry part of the homepage-vs-path signal (for "
+          "example, bare homepages are short, so `url_length` stays informative). The ablation weakens "
+          "the shortcut; it does not remove it.", ""]
+    return L
+
+
 def write_results_md() -> None:
     out = results_dir()
     cfg = load_config()
@@ -187,6 +267,20 @@ def write_results_md() -> None:
                     "Do not edit by hand; rerun `make report`._", ""]
     if is_smoke():
         L += ["> **SMOKE RUN** (5,000-row sample, 2 seeds). Not for the report.", ""]
+    if is_ablation():
+        rule = pd.read_csv(out / "ablation_rule.csv")
+        thr = float(cfg["ablation"]["stump_train_macro_f1_threshold"])
+        drop = rule.loc[rule["dropped"].astype(bool)]
+        L += ["> **SHORTCUT ABLATION RUN.** The main results are in the top-level `RESULTS.md`. "
+              "This run removes every feature that nearly separates the classes on its own, using "
+              "a rule fixed before running: a one-split stump on the feature alone reaches train "
+              f"macro-F1 > {thr:.2f} on the primary seed's domain-grouped training split "
+              "(validation and test data are not used by the rule). Feature costs are the main "
+              f"run's. Removed ({len(drop)}): "
+              + ", ".join(f"`{f}` ({v:.3f})" for f, v in
+                          zip(drop["feature"], drop["stump_train_macro_f1"]))
+              + f". Kept: {len(rule) - len(drop)} features; 'full' below means all kept features.",
+              ""]
 
     L += ["## 1. Dataset", ""]
     card = out / "dataset_card.md"
@@ -266,7 +360,8 @@ def write_results_md() -> None:
                   md_table(ps[["method", "family", "n_urls", "n_legitimate", "macro_f1", "recall", "fpr"]]), "",
                   "Consequence: on this dataset every reasonable selector reaches the accuracy target with "
                   "very few features, so differences between selectors are small. Results should not be "
-                  "read as performance on real-world traffic, where legitimate URLs often have paths.", ""]
+                  "read as performance on real-world traffic, where legitimate URLs often have paths. "
+                  "Section 13 repeats the comparison without the near-separating features.", ""]
 
     pt = _read("paired_tests.csv")
     if pt is not None:
@@ -278,17 +373,7 @@ def write_results_md() -> None:
               "Rate CIs in section 5 are clipped to [0, 1].", "",
               md_table(pt[["family", "cafs_vs", "metric", "cafs_mean", "baseline_mean", "median_diff",
                            "p_value", "rank_biserial"]]), ""]
-        L += ["Reading (alpha = 0.05):", ""]
-        for _, r in pt.iterrows():
-            what = "macro-F1" if r.metric == "macro_f1" else "extraction cost"
-            if r.p_value < 0.05:
-                d = "higher" if r.median_diff > 0 else "lower"
-                L.append(f"- {FAMILY_NAME[r.family]}: CAFS {what} is {d} than {r.cafs_vs} "
-                         f"(median diff {r.median_diff:+.4f}, p = {_fmt_p(r.p_value)}).")
-            else:
-                L.append(f"- {FAMILY_NAME[r.family]}: no significant {what} difference vs {r.cafs_vs} "
-                         f"(median diff {r.median_diff:+.4f}, p = {_fmt_p(r.p_value)}).")
-        L.append("")
+        L += ["Reading (alpha = 0.05):", ""] + _reading(pt) + [""]
     mc = _read("mcnemar.csv")
     if mc is not None:
         L += ["McNemar's test on per-URL correctness, primary seed (b = CAFS right / other wrong, "
@@ -349,6 +434,9 @@ def write_results_md() -> None:
               f"{cfg['evaluation']['bootstrap_resamples']} resamples.", "",
               md_table(bs), ""]
 
+    if mode_subdir() is None:
+        L += _ablation_section(out / "ablation")
+
     L += ["## Limitations", "",
           "- **Dataset labels and bias.** Labels come from the dataset authors' sources and may be stale or "
           "biased. Legitimate URLs are almost all bare homepages (`https://www.<site>`) while phishing URLs "
@@ -367,7 +455,8 @@ def write_results_md() -> None:
           "- **Prototype app.** The Streamlit app is a prototype. Predictions are estimates, not a guarantee "
           "that a website is safe or unsafe. URL-only features can be evaded by attackers.",
           ""]
-    target = (ROOT / "RESULTS.md") if not is_smoke() else (out / "RESULTS.md")
-    target.write_text("\n".join(L).replace("](", "](results/" if not is_smoke() else "](")
+    main = mode_subdir() is None
+    target = (ROOT / "RESULTS.md") if main else (out / "RESULTS.md")
+    target.write_text("\n".join(L).replace("](", "](results/" if main else "](")
                       .replace("](results/http", "](http"), encoding="utf-8")
     log.info("Wrote %s", target)

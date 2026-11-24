@@ -12,6 +12,7 @@ refit and tuned at full size afterwards.
 from __future__ import annotations
 
 import logging
+import warnings
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
@@ -19,6 +20,7 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.feature_selection import RFE, mutual_info_classif
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
@@ -186,8 +188,10 @@ def rank_l1(Xtr: np.ndarray, ytr: np.ndarray) -> list[int]:
     cw = lr_class_weight(ytr)
     for C in Cs:
         m = LogisticRegression(l1_ratio=1.0, solver="liblinear", C=C, class_weight=cw,
-                               max_iter=int(load_config()["models"]["lr_max_iter"]))
-        coef = m.fit(Xs, ytr).coef_.ravel()
+                               max_iter=int(cfg["l1_max_iter"]))
+        with warnings.catch_warnings():  # an unconverged fit at large C only affects tie order
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            coef = m.fit(Xs, ytr).coef_.ravel()
         nz = (np.abs(coef) > 1e-10) & np.isinf(entry)
         entry[nz] = C
         last = np.abs(coef)

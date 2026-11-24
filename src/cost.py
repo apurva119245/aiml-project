@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from .features import FEATURE_NAMES, FEATURES, ParsedURL, parse_url
-from .utils import load_config, results_dir
+from .utils import is_ablation, load_config, main_path, results_dir
 
 log = logging.getLogger(__name__)
 CHUNK = 50
@@ -96,6 +96,8 @@ def run_cost_stage(train_urls: Sequence[str], seed: int) -> pd.DataFrame:
 def load_costs() -> tuple[np.ndarray, float]:
     """Return (cost vector in FEATURE_NAMES order, shared parse cost in us)."""
     out = results_dir()
+    if is_ablation():  # reuse the main run's measured costs so the two runs are comparable
+        out = main_path("results_dir")
     df = pd.read_csv(out / "feature_costs.csv").set_index("feature")
     parse = float(pd.read_csv(out / "parse_cost.csv")["parse_us"].iloc[0])
     return df.loc[FEATURE_NAMES, "cost_us"].to_numpy(dtype=float), parse

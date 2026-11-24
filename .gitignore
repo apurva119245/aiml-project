@@ -10,3 +10,6 @@ results/smoke/
 models/*.joblib
 models/manifest.json
 *.log
+models/ablation/*.joblib
+models/ablation/manifest.json
+data/old_l1cap5000/

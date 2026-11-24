@@ -51,6 +51,7 @@ the stages directly with `.venv\Scripts\python -m src.run_all <stage>`.
 | `make bench` | end-to-end efficiency benchmark (single thread) |
 | `make report` | redraws all figures and regenerates `RESULTS.md` from the CSVs |
 | `make all` | everything above in order |
+| `make ablation` | reruns everything without the shortcut features (fixed rule in `config.yaml`, outputs under `*/ablation/`); then `make report` adds section 13 |
 | `make test` | `pytest` suite |
 | `make app` | Streamlit app at <http://localhost:8501> |
 
@@ -97,6 +98,10 @@ tests/               pytest suite
   validation macro-F1.
 - **Baselines.** Same split, families and rule (smallest k within 2 pp): mutual information, RFE,
   permutation importance, L1-LR, and random subsets (20 draws per k).
+- **Shortcut ablation.** Because a few URL-shape features nearly separate the classes, the whole
+  comparison is repeated without them. Features are removed by a rule fixed before the run: a
+  one-split stump on the feature alone reaches train macro-F1 above 0.95 (training split only). See
+  `RESULTS.md`, section 13.
 - **Search proxies.** Searches score subsets with a proxy model (LR with C=1; RF with 100 trees and
   half-size bootstrap) on a 20,000-row stratified training subsample. Selected subsets are then
   re-tuned and refit at full size. Pareto-curve points are proxy scores; the main tables use the
@@ -123,9 +128,12 @@ Key lexical cues
 - uses HTTPS = 0 -> pushes toward phishing (+X.XXX)
 ```
 
-Because of the dataset bias above, the models tend to flag any URL with a path, including legitimate
-pages such as a Wikipedia article. That is a property of the training data, not a judgement about
-the site.
+Because of the dataset bias above, the models often flag legitimate URLs that have a path. In a check
+of five legitimate pages (a Wikipedia article, a GitHub repository, a BBC News section, a Python docs
+page and an Amazon cart page), both CAFS models gave every one a phishing probability of 0.94 or
+more. The full-feature models were less extreme but still flagged some at threshold 0.5 (LR 2 of 5,
+RF 3 of 5). The app opens with the full-feature LR model selected. This is a property of the
+training data, not a judgement about the sites.
 
 ## Responsible use
 

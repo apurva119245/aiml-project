@@ -53,6 +53,7 @@ selection:
   lr_proxy_C: 1.0
   perm_repeats: 5
   l1_C_grid_size: 30
+  l1_max_iter: 1000            # cap per liblinear fit on the L1 path (near-separable data can stall at large C)
   n_jobs: -1
 
 models:
@@ -110,3 +111,13 @@ smoke:
       n_calls: 200
       repeats: 2
       n_urls: 200
+
+# `PHISH_ABLATION=1`: shortcut ablation, outputs under */ablation/.
+# Rule fixed before running: on the primary seed's domain-grouped TRAIN split, fit a
+# one-split decision stump on each feature alone and score it on train. Any feature
+# above the threshold is a near-separating shortcut and is removed before tuning and
+# selection. Validation and test data are not used by the rule. Feature costs are
+# reused from the main run so the two runs can be compared.
+ablation:
+  stump_train_macro_f1_threshold: 0.95
+  overrides: {}

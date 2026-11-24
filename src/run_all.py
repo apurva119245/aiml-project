@@ -26,11 +26,61 @@ from .evaluate import (PERTURBATIONS, bootstrap_ci, mcnemar, mean_ci, metrics, p
 from .features import FEATURE_NAMES, extract_batch
 from .models import FAMILIES, build, tune
 from .selection import METHODS, SubsetScorer, run_selection, search_subsample
-from .utils import (ROOT, is_smoke, load_config, models_dir, processed_dir, results_dir,
-                    setup_logging, use_project_temp)
+from .utils import (ROOT, is_ablation, is_smoke, load_config, mode_subdir, models_dir,
+                    processed_dir, results_dir, setup_logging, use_project_temp)
 
 log = logging.getLogger("run_all")
-P = len(FEATURE_NAMES)
+_ACTIVE: list[str] | None = None
+
+
+def active_names() -> list[str]:
+    """Feature names this run may use: all 45, or the ablation's kept set."""
+    global _ACTIVE
+    if _ACTIVE is None:
+        if not is_ablation():
+            _ACTIVE = list(FEATURE_NAMES)
+        else:
+            f = processed_dir() / "ablation_drop.json"
+            if not f.exists():
+                ablation_rule()
+            drop = set(json.loads(f.read_text())["dropped"])
+            _ACTIVE = [n for n in FEATURE_NAMES if n not in drop]
+    return _ACTIVE
+
+
+def _p() -> int:
+    return len(active_names())
+
+
+def ablation_rule() -> None:
+    """Apply the pre-set shortcut rule on the primary seed's grouped train split only."""
+    from sklearn.tree import DecisionTreeClassifier
+    cfg = load_config()
+    thr = float(cfg["ablation"]["stump_train_macro_f1_threshold"])
+    seed = int(cfg["seeds"]["primary"])
+    df, X = load_matrix(full=True)
+    y = df["label"].to_numpy()
+    tr = D.grouped_split(df, seed).train
+    rows = []
+    for j, name in enumerate(FEATURE_NAMES):
+        stump = DecisionTreeClassifier(max_depth=1, random_state=seed).fit(X[tr][:, [j]], y[tr])
+        f1 = metrics(y[tr], stump.predict(X[tr][:, [j]]))["macro_f1"]
+        rows.append({"feature": name, "stump_train_macro_f1": f1, "dropped": f1 > thr})
+    rule = pd.DataFrame(rows).sort_values("stump_train_macro_f1", ascending=False)
+    rule.to_csv(results_dir() / "ablation_rule.csv", index=False)
+    dropped = rule.loc[rule["dropped"], "feature"].tolist()
+    (processed_dir() / "ablation_drop.json").write_text(
+        json.dumps({"threshold": thr, "seed": seed, "dropped": dropped}, indent=1))
+    log.info("Ablation rule (train stump macro-F1 > %.2f) drops %d features: %s",
+             thr, len(dropped), ", ".join(dropped))
+
+
+def load_run_costs() -> np.ndarray:
+    """Per-feature costs for the features this run may use."""
+    costs, _ = load_costs()
+    return costs[[FEATURE_NAMES.index(n) for n in active_names()]]
+
+
 BASELINES = [m for m in METHODS if m != "cafs"]
 
 
@@ -104,15 +154,22 @@ def stage_features() -> None:
     recompute_check()
 
 
-def load_matrix() -> tuple[pd.DataFrame, np.ndarray]:
+def load_matrix(full: bool = False) -> tuple[pd.DataFrame, np.ndarray]:
+    """Clean data and feature matrix (columns restricted to active_names() unless full)."""
     df = D.load_clean()
     names = json.loads((processed_dir() / "feature_names.json").read_text())
     assert names == FEATURE_NAMES, "feature order changed since the matrix was built"
-    return df, np.load(features_path())
+    X = np.load(features_path())
+    if full or not is_ablation():
+        return df, X
+    return df, X[:, [FEATURE_NAMES.index(n) for n in active_names()]]
 
 
 # ---------------------------------------------------------------- stage: cost
 def stage_cost() -> None:
+    if is_ablation():
+        log.info("Ablation run: reusing the main run's feature costs (results/feature_costs.csv)")
+        return
     df = D.load_clean()
     seed = int(load_config()["seeds"]["primary"])
     split = D.grouped_split(df, seed)
@@ -125,11 +182,11 @@ def _row(seed: int, protocol: str, method: str, family: str, subset, costs: np.n
     subset = list(subset)
     return {
         "seed": seed, "protocol": protocol, "method": method, "family": family,
-        "n_features": len(subset), "reduction_pct": 100.0 * (1 - len(subset) / P),
+        "n_features": len(subset), "reduction_pct": 100.0 * (1 - len(subset) / _p()),
         "cost": float(costs[subset].sum() / costs.sum()), "cost_us": float(costs[subset].sum()),
         **test_m, "val_macro_f1": val_f1, "qualified": qualified,
         "train_time_s": train_time, "params": json.dumps(params),
-        "features": ";".join(FEATURE_NAMES[j] for j in subset),
+        "features": ";".join(active_names()[j] for j in subset),
     }
 
 
@@ -142,7 +199,7 @@ def run_seed(df: pd.DataFrame, X: np.ndarray, costs: np.ndarray, seed: int, prot
     Xva, yva = X[split.val], y[split.val]
     Xte, yte = X[split.test], y[split.test]
     rows, preds, curve_rows, artifacts = [], {}, [], {}
-    allf = list(range(P))
+    allf = list(range(_p()))
 
     for family in FAMILIES:
         t0 = time.perf_counter()
@@ -167,7 +224,7 @@ def run_seed(df: pd.DataFrame, X: np.ndarray, costs: np.ndarray, seed: int, prot
             preds[(m, family)] = {"test": p_te, "val": p_va, "subset": cols}
             if save_models and m in load_config()["models"]["final_methods"]:
                 artifacts[(m, family)] = {
-                    "model": tm.model, "features": [FEATURE_NAMES[j] for j in cols],
+                    "model": tm.model, "features": [active_names()[j] for j in cols],
                     "family": family, "method": m, "params": tm.params,
                     "train_medians": np.median(Xtr[:, cols], axis=0).tolist(),
                     "val_macro_f1": tm.val_macro_f1, "train_time_s": tm.train_time_s,
@@ -230,10 +287,10 @@ def _test_curves(family, seed, Xtr, ytr, Xte, yte, sel, chosen, costs) -> list[d
                              "lambda": rr.get("lambda", np.nan), "k": len(s),
                              "val_f1": rr["val_f1"], "test_f1": float(tf),
                              "cost": float(costs[list(s)].sum() / tot),
-                             "features": ";".join(FEATURE_NAMES[j] for j in s),
+                             "features": ";".join(active_names()[j] for j in s),
                              "is_selected": s == tuple(sorted(r.subset))})
-        full_s = tuple(range(P))
-        recs.append({"method": "full", "family": family, "lambda": np.nan, "k": P,
+        full_s = tuple(range(_p()))
+        recs.append({"method": "full", "family": family, "lambda": np.nan, "k": _p(),
                      "val_f1": float(sel["cafs"].curve["val_f1"].iloc[0]),
                      "test_f1": float(test_scorer([full_s])[0]), "cost": 1.0,
                      "features": "all", "is_selected": True})
@@ -294,11 +351,11 @@ def stage_baseline() -> None:
 def stage_select(force: bool) -> None:
     from .report import plot_pareto
     df, X = load_matrix()
-    costs, _ = load_costs()
+    costs = load_run_costs()
     seed = int(load_config()["seeds"]["primary"])
     res = seed_run(df, X, costs, seed, "grouped", curves=True, save_models=True, force=force)
     sel = pd.DataFrame(res["curves"])
-    sel["reduction_pct"] = 100.0 * (1 - sel["k"] / P)
+    sel["reduction_pct"] = 100.0 * (1 - sel["k"] / _p())
     sel = sel[["method", "family", "lambda", "k", "reduction_pct", "val_f1", "test_f1",
                "cost", "is_selected", "features"]]
     sel.to_csv(results_dir() / "selection_comparison.csv", index=False)
@@ -318,7 +375,7 @@ def objective_check(res: dict, sel: pd.DataFrame) -> pd.DataFrame:
         curve = sel[(sel.method == m) & (sel.family == fam)]
         ok_k = curve[curve["test_f1"] >= base - tol]["k"]
         k_min = int(ok_k.min()) if len(ok_k) else None
-        red_curve = 100.0 * (1 - k_min / P) if k_min else 0.0
+        red_curve = 100.0 * (1 - k_min / _p()) if k_min else 0.0
         delta = 100.0 * (r["macro_f1"] - base)
         out.append({
             "method": m, "family": fam, "baseline_full_lr_test_f1": base,
@@ -348,7 +405,7 @@ def stage_evaluate(force: bool) -> None:
     from .report import plot_thresholds
     cfg = load_config()
     df, X = load_matrix()
-    costs, _ = load_costs()
+    costs = load_run_costs()
     primary = int(cfg["seeds"]["primary"])
     out = results_dir()
     runs = []
@@ -528,13 +585,13 @@ def ensure_random_models() -> None:
     res = joblib.load(processed_dir() / "runs" / f"grouped_{seed}.joblib")
     rows = pd.DataFrame(res["rows"]).set_index(["method", "family"])
     df, X = load_matrix()
-    costs, _ = load_costs()
+    costs = load_run_costs()
     split = D.grouped_split(df, seed)
     y = df["label"].to_numpy()
-    kgrid = list(range(int(cfg["selection"]["k_min"]), P + 1))
+    kgrid = list(range(int(cfg["selection"]["k_min"]), _p() + 1))
     rng = np.random.default_rng(seed)
     n_draws = int(cfg["selection"]["random_draws"])
-    draws = {k: [tuple(sorted(rng.choice(P, size=k, replace=False).tolist()))
+    draws = {k: [tuple(sorted(rng.choice(_p(), size=k, replace=False).tolist()))
                  for _ in range(n_draws)] for k in kgrid}
     for fam in FAMILIES:
         r = rows.loc[("random", fam)]
@@ -548,7 +605,7 @@ def ensure_random_models() -> None:
         model.fit(X[split.train][:, cols], y[split.train])
         tt = time.perf_counter() - t0
         f1 = metrics(y[split.test], model.predict(X[split.test][:, cols]))["macro_f1"]
-        art = {"model": model, "features": [FEATURE_NAMES[j] for j in cols], "family": fam,
+        art = {"model": model, "features": [active_names()[j] for j in cols], "family": fam,
                "method": "random", "params": params,
                "train_medians": np.median(X[split.train][:, cols], axis=0).tolist(),
                "val_macro_f1": float(r["val_macro_f1"]), "train_time_s": tt,
@@ -628,7 +685,7 @@ def stage_report() -> None:
         plot_pareto(pd.read_csv(out / "selection_comparison.csv"), pd.DataFrame(prim["rows"]),
                     out / "pareto_cost_vs_f1.png")
         plot_thresholds(prim, out / "threshold_curves.png")
-        df, X = load_matrix()
+        df, X = load_matrix(full=True)
         shortcut_check(df, X, prim)
     if (out / "efficiency.csv").exists():
         plot_efficiency(pd.read_csv(out / "efficiency.csv"), out / "efficiency.png")
@@ -647,7 +704,7 @@ def main() -> None:
               if a.stage == "all" else [a.stage])
     for s in stages:
         t0 = time.perf_counter()
-        log.info("=== stage %s%s ===", s, " (smoke)" if is_smoke() else "")
+        log.info("=== stage %s%s ===", s, f" ({mode_subdir()})" if mode_subdir() else "")
         {"data": stage_data, "features": stage_features, "cost": stage_cost,
          "baseline": stage_baseline, "select": lambda: stage_select(a.force),
          "evaluate": lambda: stage_evaluate(a.force), "bench": stage_bench,
