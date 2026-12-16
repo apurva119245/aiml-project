@@ -63,6 +63,14 @@ Your sentence in the viva is "we only claim what the tests support".
       significant.
   - End to end, CAFS is only 2-16% faster per URL, because running the model dominates.
 
+> **45 or 38 features?** Both numbers are correct; they belong to two runs.
+> - **The main project uses all 45 features.** This is `RESULTS.md` sections 1-12 and every model
+>   in the app.
+> - **The shortcut ablation is an extra experiment.** It removes 7 shortcut features, so its "full"
+>   model has 45 − 7 = **38** features. This is `RESULTS.md` section 13.
+>
+> When you quote a number, say which run it is from.
+
 ## 3. Metrics (phishing = class 1 everywhere)
 
 - **Precision:** of the URLs we flagged, the share that really were phishing.
@@ -126,7 +134,8 @@ So on individual URLs the full models make fewer errors. The 10-seed test says t
 validation-selected model uses 3 of 45 features (93.3% fewer) and is within 2 points of full LR on
 test. CAFS LR is 0.71 points below full LR; CAFS RF is 0.05 points *above* it.
 
-**Ablation** (`RESULTS.md` section 13). We reran everything without the 7 shortcut features:
+**Ablation** (`RESULTS.md` section 13). We reran everything without the 7 shortcut features, so
+38 features remain:
 - **LR:** CAFS 0.9869 is significantly better than MI 0.9775, RFE 0.9815, permutation 0.9811 and L1
   0.9768, and significantly cheaper.
 - **RF:** CAFS 0.9903 vs RFE 0.9909. It is the most accurate selector on 9 of 10 seeds, but seed 1024

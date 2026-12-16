@@ -61,6 +61,14 @@ the honest result.
       significant.
   - End to end, CAFS is only 2-16% faster per URL, because running the model dominates.
 
+> **45 or 38 features?** Both numbers are correct; they belong to two runs.
+> - **The main project uses all 45 features.** This is `RESULTS.md` sections 1-12 and every model
+>   in the app.
+> - **The shortcut ablation is an extra experiment.** It removes 7 shortcut features, so its "full"
+>   model has 45 − 7 = **38** features. This is `RESULTS.md` section 13.
+>
+> When you quote a number, say which run it is from.
+
 ## 3. Random Forest training
 
 **What it is.** Many decision trees, each trained on a bootstrap sample of the rows and choosing
